@@ -314,16 +314,135 @@ Constraints that follow from how the server works:
   `/authorize`, `/oauth/callback`, `/token`, `/register`, `/health`, and
   `/.well-known/...`) are registered at the root. A path prefix such as
   `https://example.com/gtm` is not supported.
-- **Run a single instance in OAuth mode.** MCP HTTP requests are stateless,
-  but OAuth state, authorization codes, registered clients, and issued tokens
-  live in the memory of one process (tokens can additionally be persisted to
-  one local file). A second replica does not know the tokens issued by the
-  first one, and users get random `401` responses. Service-account-only
-  deployments have no such state and can run several replicas.
-- **Persist the token store.** Without `TOKEN_STORE_PATH`, every restart or
-  redeploy signs all OAuth users out. Platforms with an ephemeral filesystem
-  that scale instances up and down (for example Cloud Run) are therefore a poor
-  fit for OAuth mode; they work for service-account mode.
+- **Choose shared OAuth storage for multiple instances.** The default in-memory
+  backend is for local development. The file backend persists issued tokens on
+  one host, but does not share state across replicas. Use
+  `TOKEN_STORE_BACKEND=firestore` for Cloud Run: tokens, registered clients,
+  OAuth flow state, and authorization codes are shared and encrypted in
+  Firestore. This also survives instance restarts and scaling.
+- **Keep the Cloud Run URL stable.** OAuth callback URIs must match
+  `BASE_URL/oauth/callback` exactly. Use a stable `run.app` URL or a custom
+  domain, and serve the app at the hostname root.
+
+### Cloud Run with per-user OAuth
+
+See [Web2Media MCP setup and build framework](MCP_SETUP_FRAMEWORK.md) for shared
+architecture, authentication, deployment, and security review conventions.
+
+Our deployment target is **`w2m-private-gpt` / `europe-west1`**, matching the
+DV360 deployment values supplied by the project owner. The service and Artifact
+Registry repository are `gtm-mcp`, and the runtime identity is
+`gtm-mcp-runtime@w2m-private-gpt.iam.gserviceaccount.com`.
+
+From a PowerShell session with Google Cloud CLI installed and authenticated:
+
+```powershell
+# Read-only prerequisite metadata checks:
+./deployment/cloud-run.ps1
+# Build and deploy after creating the prerequisites described below:
+./deployment/cloud-run.ps1 -Deploy
+```
+
+The script requires the default Native Mode Firestore database, dedicated
+runtime identity, Artifact Registry repository, and three secrets below to
+already exist. Give the runtime identity `roles/datastore.user` and
+`roles/secretmanager.secretAccessor` on those three secrets. The build identity
+needs permission to push images to the repository; the deployer needs Cloud
+Run deployment permission, permission to attach the runtime identity, and
+permission to set public HTTP ingress. The script checks metadata, not effective
+runtime IAM access. It pins enabled secret versions, builds a timestamped image,
+and deploys with 512 MiB memory, one CPU, zero minimum instances and three
+maximum instances. It sets the assigned service URL as `BASE_URL` on initial
+deployment and prints the exact OAuth callback to register. Supply `-BaseUrl`
+when using a custom domain.
+
+Use a separate GTM encryption secret; do not reuse the DV360 encryption key.
+The deployment uses the `gtm_auth_*` collections in the shared default database.
+It does not copy DV360 grants or request DV360 API scopes.
+
+The service can run multiple Cloud Run instances when `TOKEN_STORE_BACKEND` is
+`firestore`. Create a Firestore Native Mode database in the **default** database
+and give the Cloud Run runtime service account the `roles/datastore.user` role.
+Grant Tag Manager access separately to each user's own Google account; the
+server does not use a shared GTM service account for OAuth requests.
+
+Create a Google OAuth client of type **Web application** and register the
+exact URI `https://YOUR_SERVICE_URL/oauth/callback`. Store its client secret in
+Secret Manager. Generate a separate stable encryption key with
+`openssl rand -base64 32`, store it in Secret Manager, and keep a protected
+backup: changing or losing the key makes existing Firestore credentials
+unreadable. Cloud Run should use its attached runtime identity through
+Application Default Credentials; do not create or upload a service-account key
+for Firestore access.
+
+Build and deploy from the repository root (replace the uppercase placeholders):
+
+```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com firestore.googleapis.com secretmanager.googleapis.com \
+  tagmanager.googleapis.com \
+  --project=PROJECT_ID
+gcloud artifacts repositories create gtm-mcp \
+  --project=PROJECT_ID --location=REGION --repository-format=docker
+gcloud builds submit . --project=PROJECT_ID \
+  --tag=REGION-docker.pkg.dev/PROJECT_ID/gtm-mcp/server:latest
+```
+
+Create the Firestore **default database** in Native Mode. Create a dedicated
+runtime service account and grant it Firestore access and access to only the
+three deployment secrets:
+
+```bash
+gcloud iam service-accounts create gtm-mcp-runtime --project=PROJECT_ID
+gcloud projects add-iam-policy-binding PROJECT_ID \
+  --member="serviceAccount:gtm-mcp-runtime@PROJECT_ID.iam.gserviceaccount.com" \
+  --role=roles/datastore.user
+for secret in GTM_GOOGLE_CLIENT_ID GTM_GOOGLE_CLIENT_SECRET GTM_TOKEN_ENCRYPTION_KEY; do
+  gcloud secrets add-iam-policy-binding "$secret" --project=PROJECT_ID \
+    --member="serviceAccount:gtm-mcp-runtime@PROJECT_ID.iam.gserviceaccount.com" \
+    --role=roles/secretmanager.secretAccessor
+done
+```
+
+In Secret Manager, create `GTM_GOOGLE_CLIENT_ID`,
+`GTM_GOOGLE_CLIENT_SECRET`, and `GTM_TOKEN_ENCRYPTION_KEY`. Grant the runtime
+service account `roles/secretmanager.secretAccessor` on those secrets. The
+person deploying the Cloud Run revision must also be allowed to attach this
+runtime service account.
+
+Deploy with these environment settings and Secret Manager mounts. If the
+generated service URL is not known yet, deploy once with a temporary
+`BASE_URL`, read the service URL, then update `BASE_URL` and the OAuth redirect
+URI before connecting a client.
+
+```bash
+gcloud run deploy gtm-mcp \
+  --project=PROJECT_ID --region=REGION \
+  --image=REGION-docker.pkg.dev/PROJECT_ID/gtm-mcp/server:latest \
+  --service-account=gtm-mcp-runtime@PROJECT_ID.iam.gserviceaccount.com \
+  --allow-unauthenticated --set-env-vars=^@^BASE_URL=https://YOUR_SERVICE_URL@TOKEN_STORE_BACKEND=firestore@FIRESTORE_PROJECT_ID=PROJECT_ID \
+  --set-secrets=GOOGLE_CLIENT_ID=GTM_GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GTM_GOOGLE_CLIENT_SECRET:latest,TOKEN_ENCRYPTION_KEY=GTM_TOKEN_ENCRYPTION_KEY:latest
+```
+
+After the first deployment, get the generated URL and set it as `BASE_URL`:
+
+```bash
+gcloud run services describe gtm-mcp --project=PROJECT_ID --region=REGION \
+  --format='value(status.url)'
+gcloud run services update gtm-mcp --project=PROJECT_ID --region=REGION \
+  --update-env-vars=BASE_URL=https://YOUR_SERVICE_URL
+```
+
+Add `https://YOUR_SERVICE_URL/oauth/callback` to the Google OAuth client's
+authorized redirect URIs. For a Workspace-only deployment, configure the OAuth
+consent audience as **Internal** where available.
+
+The HTTP endpoint accepts internet traffic so MCP clients can reach its OAuth
+routes; the MCP endpoint itself still requires a user OAuth bearer token.
+Firestore reads and writes require the runtime service account grant above.
+Check `GET /health`, then complete a user sign-in and make a read-only GTM
+request before enabling write workflows. Use Cloud Run request logs and
+Firestore metrics to monitor the service.
 
 ### Step 1: Enable the Tag Manager API
 
@@ -794,6 +913,11 @@ your proxy to restore the real client address first.
   `0600`, written atomically). Treat it like a password database: restrict
   access to the host, and exclude it from unencrypted backups. Deleting it
   signs everyone out.
+- **Firestore storage.** The `firestore` backend encrypts OAuth records with
+  AES-256-GCM before writing them. Keep `TOKEN_ENCRYPTION_KEY` stable and
+  restricted to the service; losing or changing it makes stored records
+  unreadable. Firestore expiration fields support optional TTL policies for
+  expired records.
 - **Revoking a user.** A user can revoke the app's access at
   <https://myaccount.google.com/permissions>. The server can then no longer
   refresh that user's Google token, so their GTM calls fail and they must sign
@@ -1316,7 +1440,10 @@ All settings are environment variables, optionally loaded from `.env` and
 | `GOOGLE_CLIENT_SECRET` | empty | Google OAuth web-client secret |
 | `ACCESS_TOKEN_TTL` | `8h` | Lifetime of MCP access tokens (Go duration) |
 | `AUTH_AUTO_REFRESH_MAX_AGE` | `168h` | Maximum age of a bearer token that is still renewed silently (Go duration) |
-| `TOKEN_STORE_PATH` | empty | File that persists issued tokens across restarts; empty keeps them in memory only. The directory is created with mode `0700` if missing |
+| `TOKEN_STORE_BACKEND` | `auto` | `auto` uses `file` when `TOKEN_STORE_PATH` is set and `memory` otherwise; use `firestore` for shared Cloud Run storage |
+| `TOKEN_STORE_PATH` | empty | File path used by the `file` token-store backend; the directory is created with mode `0700` if missing |
+| `FIRESTORE_PROJECT_ID` | empty | Google Cloud project containing the default Firestore database; required for the `firestore` backend |
+| `TOKEN_ENCRYPTION_KEY` | empty | Base64-encoded 32-byte key used to encrypt Firestore OAuth records; required for the `firestore` backend |
 | `SERVICE_ACCOUNT_API_KEY` | empty | Bearer API key that enables service-account mode over HTTP |
 | `GOOGLE_SERVICE_ACCOUNT_KEY_JSON` | empty | Service-account key as a JSON string. Takes precedence over Application Default Credentials |
 | `GOOGLE_APPLICATION_CREDENTIALS` | empty | Standard Google variable: path to a service-account key file, used through Application Default Credentials |
@@ -1342,8 +1469,9 @@ Streamable HTTP is stateless by default: the server keeps no in-memory MCP
 session and ignores `Mcp-Session-Id`, so MCP requests survive a restart. This
 is required for MCP `2026-07-28` tool requests; legacy MCP `2025-11-25`
 clients remain supported. Stateless mode does not disable authentication:
-clients send credentials on every MCP request. OAuth tokens are still held by
-a single process (see [Self-hosting](#self-hosting)). Set
+clients send credentials on every MCP request. OAuth records use the selected
+`TOKEN_STORE_BACKEND`; the `memory` and `file` backends are local to one
+instance, while `firestore` shares them across Cloud Run instances. Set
 `MCP_STATELESS_HTTP=false` only if a client depends on HTTP sessions or the
 GET event stream; this server makes no server-to-client requests.
 

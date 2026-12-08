@@ -1,0 +1,20 @@
+{
+  "projectId": "w2m-private-gpt",
+  "projectNumber": "667555719262",
+  "region": "europe-west1",
+  "service": "gtm-mcp",
+  "status": "deployed",
+  "revision": "gtm-mcp-00001-hf6",
+  "url": "https://gtm-mcp-667555719262.europe-west1.run.app",
+  "imageDigest": "sha256:3a834ebc4580d539079c7fd3b37d11df295a72a88f1db6d3242c56e72ec275b3",
+  "verified": ["health", "oauth-discovery", "unauthenticated-401", "client-registration", "google-redirect", "encrypted-firestore-records"],
+  "userReportedVerification": "Owner confirmed MCP connection works; colleague subsequently confirmed access using a test account",
+  "pendingVerification": "Live GTM API operation not independently verified by the deployment agent",
+  "runtimeServiceAccount": "gtm-mcp-runtime@w2m-private-gpt.iam.gserviceaccount.com",
+  "repository": "europe-west1-docker.pkg.dev/w2m-private-gpt/gtm-mcp",
+  "image": "europe-west1-docker.pkg.dev/w2m-private-gpt/gtm-mcp/server:20261207-firestore",
+  "buildId": "e219781c-2dea-42f9-956e-7dd24153e577",
+  "firestoreDatabase": "(default)",
+  "oauthCallback": "https://gtm-mcp-667555719262.europe-west1.run.app/oauth/callback",
+  "secrets": ["GTM_GOOGLE_CLIENT_ID", "GTM_GOOGLE_CLIENT_SECRET", "GTM_TOKEN_ENCRYPTION_KEY"]
+}

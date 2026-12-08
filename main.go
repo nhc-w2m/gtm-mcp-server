@@ -158,9 +158,34 @@ func main() {
 	registerLimiter := middleware.NewRateLimiter(2, 5, cfg.TrustProxy) // 2 req/s, burst 5
 
 	if oauthConfigured {
-		// Set up OAuth. Use a file-backed store when a path is configured so
-		// sessions survive restarts; otherwise fall back to in-memory.
-		if cfg.TokenStorePath != "" {
+		// Choose OAuth storage explicitly. Firestore is the shared durable store
+		// for Cloud Run; memory and file backends remain useful for local/VPS use.
+		storeBackend := cfg.TokenStoreBackend
+		if storeBackend == "auto" {
+			storeBackend = "memory"
+			if cfg.TokenStorePath != "" {
+				storeBackend = "file"
+			}
+		}
+		if os.Getenv("K_SERVICE") != "" && storeBackend != "firestore" {
+			logger.Error("Cloud Run OAuth requires TOKEN_STORE_BACKEND=firestore for shared state", "backend", storeBackend)
+			os.Exit(1)
+		}
+		switch storeBackend {
+		case "firestore":
+			firestoreStore, err := auth.NewFirestoreTokenStore(cfg.FirestoreProjectID, cfg.TokenEncryptionKey)
+			if err != nil {
+				logger.Error("failed to initialize Firestore token store", "error", err)
+				os.Exit(1)
+			}
+			tokenStore = firestoreStore
+			defer firestoreStore.Close()
+			logger.Info("Firestore token persistence enabled", "project_id", cfg.FirestoreProjectID)
+		case "file":
+			if cfg.TokenStorePath == "" {
+				logger.Error("TOKEN_STORE_PATH is required when TOKEN_STORE_BACKEND=file")
+				os.Exit(1)
+			}
 			fileStore, err := auth.NewFileTokenStore(cfg.TokenStorePath, logger)
 			if err != nil {
 				logger.Error("failed to initialize file token store", "error", err, "path", cfg.TokenStorePath)
@@ -168,8 +193,11 @@ func main() {
 			}
 			tokenStore = fileStore
 			logger.Info("token persistence enabled", "path", cfg.TokenStorePath)
-		} else {
+		case "memory":
 			tokenStore = auth.NewMemoryTokenStore()
+		default:
+			logger.Error("invalid TOKEN_STORE_BACKEND", "backend", storeBackend, "allowed", "auto, memory, file, firestore")
+			os.Exit(1)
 		}
 		googleProvider := auth.NewGoogleProvider(
 			cfg.GoogleClientID,

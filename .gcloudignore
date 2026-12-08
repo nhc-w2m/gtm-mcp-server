@@ -1,0 +1,10 @@
+.gcloudignore
+.git
+.tools
+.env
+.env.*
+tmp/
+bin/
+dist/
+deployment/
+*.log
