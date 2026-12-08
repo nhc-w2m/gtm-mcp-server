@@ -5,6 +5,7 @@ go-sdk-main/
 .env.deploy
 !README.md
 !ARCHITECTURE.md
+!MCP_SETUP_FRAMEWORK.md
 !skills/**/*.md
 !gtm/bestpractices/docs/*.md
 .env.local
@@ -12,6 +13,7 @@ go-sdk-main/
 !.github/
 !.claude-plugin/
 !.goreleaser.yaml
+!.gcloudignore
 
 # Local docs / specs
 /docs/

@@ -1,12 +1,15 @@
 .env
 .env.*
 .git/
+.tools/
 tmp/
 go-sdk-main/
 deploy.sh
 Caddyfile
 docker-compose.yml
 *.md
+!skills/**/*.md
+!gtm/bestpractices/docs/*.md
 *.swp
 *.swo
 

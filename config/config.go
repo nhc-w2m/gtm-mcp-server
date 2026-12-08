@@ -46,6 +46,10 @@ type Config struct {
 	// TokenStorePath, when set, persists issued tokens to this JSON file so
 	// sessions survive restarts. Empty means in-memory only (the default).
 	TokenStorePath string
+	// TokenStoreBackend selects memory, file, or firestore persistence.
+	TokenStoreBackend  string
+	FirestoreProjectID string
+	TokenEncryptionKey string
 
 	// AllowedHosts lists additional trusted hostnames for dynamic base URL resolution.
 	// Enables Docker-to-Docker contexts where the server is reached via internal aliases.
@@ -89,6 +93,9 @@ func Load() (*Config, error) {
 		ToolGroups:            getEnvList("GTM_TOOL_GROUPS"),
 		AccessTokenTTL:        getEnvDuration("ACCESS_TOKEN_TTL", 8*time.Hour),
 		TokenStorePath:        getEnv("TOKEN_STORE_PATH", ""),
+		TokenStoreBackend:     strings.ToLower(getEnv("TOKEN_STORE_BACKEND", "auto")),
+		FirestoreProjectID:    getEnv("FIRESTORE_PROJECT_ID", ""),
+		TokenEncryptionKey:    getEnv("TOKEN_ENCRYPTION_KEY", ""),
 		AllowedHosts:          getEnvList("ALLOWED_HOSTS"),
 		ServiceAccountAPIKey:  getEnv("SERVICE_ACCOUNT_API_KEY", ""),
 		ServiceAccountKeyJSON: getEnv("GOOGLE_SERVICE_ACCOUNT_KEY_JSON", ""),
